@@ -33,7 +33,9 @@ const sendEmailVerificationValidation = [
 ];
 
 const emailVerificationStore = new Map();
+const emailVerificationSends = new Map();
 const mfaVerificationStore = new Map();
+const mfaVerificationSends = new Map();
 
 const normalizeEmail = (email = "") => email.trim().toLowerCase();
 
@@ -48,8 +50,14 @@ const cleanupExpiredEmailCodes = () => {
 
 const createEmailVerificationCode = (email) => {
   cleanupExpiredEmailCodes();
+  const normalizedEmail = normalizeEmail(email);
+  const existingEntry = emailVerificationStore.get(normalizedEmail);
+  if (existingEntry) {
+    return existingEntry.code;
+  }
+
   const code = String(Math.floor(100000 + Math.random() * 900000));
-  emailVerificationStore.set(normalizeEmail(email), {
+  emailVerificationStore.set(normalizedEmail, {
     code,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
@@ -78,6 +86,11 @@ const verifyEmailVerificationCode = (email, code) => {
 
 const createMfaCode = (email) => {
   const normalizedEmail = normalizeEmail(email);
+  const existingEntry = mfaVerificationStore.get(normalizedEmail);
+  if (existingEntry && existingEntry.expiresAt > Date.now()) {
+    return existingEntry.code;
+  }
+
   const code = String(Math.floor(100000 + Math.random() * 900000));
   mfaVerificationStore.set(normalizedEmail, {
     code,
@@ -123,18 +136,31 @@ export const sendEmailVerificationCode = async (req, res) => {
       return res.status(400).json({ msg: "Email already in use" });
     }
 
-    const code = createEmailVerificationCode(normalizedEmail);
-    const emailResult = await sendEmail(
-      normalizedEmail,
-      "Verify your email",
-      `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #eee; border-radius: 12px;">
-        <h2 style="color: #C8102E; margin-bottom: 8px;">Verify your email</h2>
-        <p style="font-size: 16px; color: #333;">Hi ${firstname || "there"},</p>
-        <p style="font-size: 16px; color: #333;">Use the 6-digit code below to complete your sign-up:</p>
-        <div style="margin: 20px 0; padding: 16px 20px; background: #fdf2f4; border: 1px solid #f5c2c7; border-radius: 10px; text-align: center; font-size: 28px; letter-spacing: 6px; font-weight: 700; color: #C8102E;">${code}</div>
-        <p style="font-size: 14px; color: #666;">This code expires in 10 minutes. If you didn’t request it, you can ignore this email.</p>
-      </div>`
-    );
+    let pendingSend = emailVerificationSends.get(normalizedEmail);
+    if (!pendingSend) {
+      const code = createEmailVerificationCode(normalizedEmail);
+      pendingSend = sendEmail(
+        normalizedEmail,
+        "Verify your email",
+        `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #eee; border-radius: 12px;">
+          <h2 style="color: #C8102E; margin-bottom: 8px;">Verify your email</h2>
+          <p style="font-size: 16px; color: #333;">Hi ${firstname || "there"},</p>
+          <p style="font-size: 16px; color: #333;">Use the 6-digit code below to complete your sign-up:</p>
+          <div style="margin: 20px 0; padding: 16px 20px; background: #fdf2f4; border: 1px solid #f5c2c7; border-radius: 10px; text-align: center; font-size: 28px; letter-spacing: 6px; font-weight: 700; color: #C8102E;">${code}</div>
+          <p style="font-size: 14px; color: #666;">This code expires in 10 minutes. If you didn’t request it, you can ignore this email.</p>
+        </div>`
+      );
+      emailVerificationSends.set(normalizedEmail, pendingSend);
+    }
+
+    let emailResult;
+    try {
+      emailResult = await pendingSend;
+    } finally {
+      if (emailVerificationSends.get(normalizedEmail) === pendingSend) {
+        emailVerificationSends.delete(normalizedEmail);
+      }
+    }
 
     if (!emailResult.success) {
       return res.status(500).json({ msg: "Failed to send verification code email" });
@@ -158,18 +184,31 @@ export const sendMfaVerificationCode = async (req, res) => {
     }
 
     const normalizedEmail = normalizeEmail(email);
-    const code = createMfaCode(normalizedEmail);
-    const emailResult = await sendEmail(
-      normalizedEmail,
-      "Your MFA verification code",
-      `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #eee; border-radius: 12px;">
-        <h2 style="color: #C8102E; margin-bottom: 8px;">Sign-in verification</h2>
-        <p style="font-size: 16px; color: #333;">Hi ${firstname || "there"},</p>
-        <p style="font-size: 16px; color: #333;">Use the 6-digit code below to complete your sign-in:</p>
-        <div style="margin: 20px 0; padding: 16px 20px; background: #fdf2f4; border: 1px solid #f5c2c7; border-radius: 10px; text-align: center; font-size: 28px; letter-spacing: 6px; font-weight: 700; color: #C8102E;">${code}</div>
-        <p style="font-size: 14px; color: #666;">This code expires in 10 minutes. If you didn’t request it, you can ignore this email.</p>
-      </div>`
-    );
+    let pendingSend = mfaVerificationSends.get(normalizedEmail);
+    if (!pendingSend) {
+      const code = createMfaCode(normalizedEmail);
+      pendingSend = sendEmail(
+        normalizedEmail,
+        "Your MFA verification code",
+        `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #eee; border-radius: 12px;">
+          <h2 style="color: #C8102E; margin-bottom: 8px;">Sign-in verification</h2>
+          <p style="font-size: 16px; color: #333;">Hi ${firstname || "there"},</p>
+          <p style="font-size: 16px; color: #333;">Use the 6-digit code below to complete your sign-in:</p>
+          <div style="margin: 20px 0; padding: 16px 20px; background: #fdf2f4; border: 1px solid #f5c2c7; border-radius: 10px; text-align: center; font-size: 28px; letter-spacing: 6px; font-weight: 700; color: #C8102E;">${code}</div>
+          <p style="font-size: 14px; color: #666;">This code expires in 10 minutes. If you didn’t request it, you can ignore this email.</p>
+        </div>`
+      );
+      mfaVerificationSends.set(normalizedEmail, pendingSend);
+    }
+
+    let emailResult;
+    try {
+      emailResult = await pendingSend;
+    } finally {
+      if (mfaVerificationSends.get(normalizedEmail) === pendingSend) {
+        mfaVerificationSends.delete(normalizedEmail);
+      }
+    }
 
     if (!emailResult.success) {
       return res.status(500).json({ msg: "Failed to send MFA verification code email" });
