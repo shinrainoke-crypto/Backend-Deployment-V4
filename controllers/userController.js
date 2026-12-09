@@ -74,7 +74,6 @@ export const getUserProfile = async (req, res) => {
 // Update user profile
 export const updateUserProfile = async (req, res) => {
   let userId;
-  let updatedEmail;
 
   try {
     userId = req.user.id;
@@ -104,19 +103,14 @@ export const updateUserProfile = async (req, res) => {
       return res.status(404).json({ message: "User not found" });
 
     const user = results[0];
-    updatedEmail =
-      typeof email === "string" && email.trim()
-        ? email.trim().toLowerCase()
-        : user.email;
-
-    const [existingEmail] = await db.query(
-      "SELECT user_id FROM user WHERE LOWER(email) = ? AND user_id <> ? LIMIT 1",
-      [updatedEmail.toLowerCase(), userId]
-    );
-    if (existingEmail.length > 0) {
-      return res.status(409).json({
+    if (
+      typeof email === "string" &&
+      email.trim() &&
+      email.trim().toLowerCase() !== String(user.email || "").toLowerCase()
+    ) {
+      return res.status(400).json({
         success: false,
-        message: "This email address is already associated with another account.",
+        message: "Email changes must be requested through an administrator and verified using the link sent to the new address.",
       });
     }
 
@@ -149,7 +143,7 @@ export const updateUserProfile = async (req, res) => {
     await db.query(
       `
       UPDATE user SET
-        firstname=?, lastname=?, birthday=?, gender=?, email=?, 
+        firstname=?, lastname=?, birthday=?, gender=?,
         student_id=?, department=?, year_level=?, course=?, phone=?, 
         password=?, profile_image=?
       WHERE user_id=?
@@ -159,7 +153,6 @@ export const updateUserProfile = async (req, res) => {
         lastname || user.lastname,
         birthday || user.birthday,
         gender || user.gender,
-        updatedEmail,
         student_id || user.student_id,
         department || user.department,
         year_level || user.year_level,
@@ -177,23 +170,6 @@ export const updateUserProfile = async (req, res) => {
       profile_image: profileImagePath,
     });
   } catch (err) {
-    if (err.code === "ER_DUP_ENTRY" && userId && updatedEmail) {
-      try {
-        const [existingEmail] = await db.query(
-          "SELECT user_id FROM user WHERE LOWER(email) = ? AND user_id <> ? LIMIT 1",
-          [updatedEmail.toLowerCase(), userId]
-        );
-        if (existingEmail.length > 0) {
-          return res.status(409).json({
-            success: false,
-            message: "This email address is already associated with another account.",
-          });
-        }
-      } catch (emailCheckError) {
-        console.error("Failed to check for duplicate profile email:", emailCheckError);
-      }
-    }
-
     console.error("UPDATE PROFILE ERROR:", err);
     res.status(500).json({ message: "Server error", error: err.message });
   }
@@ -240,22 +216,134 @@ export const deleteUser = async (req, res) => {
   }
 };
 
-// Update user (admin)
-export const updateUser = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { firstname, lastname, email, department, role_id, status } = req.body;
+const writeAdminAudit = async (connection, actorId, targetId, action, before, after) => {
+  await connection.execute(
+    `INSERT INTO user_admin_audit_log
+      (actor_user_id, target_user_id, action, before_data, after_data)
+     VALUES (?, ?, ?, ?, ?)`,
+    [actorId, targetId, action, JSON.stringify(before), JSON.stringify(after)]
+  );
+};
 
-    const [result] = await db.query(
-      `UPDATE user SET firstname=?, lastname=?, email=?, department=?, role_id=?, status=? WHERE user_id=?`,
-      [firstname, lastname, email, department, role_id, status, id]
+// Update basic user profile details (admin)
+export const updateUser = async (req, res) => {
+  if (req.user?.role_id !== 3) {
+    return res.status(403).json({ success: false, message: "Admins only" });
+  }
+
+  const userId = Number(req.params.id);
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    return res.status(400).json({ success: false, message: "Invalid user ID" });
+  }
+
+  const fields = ["firstname", "lastname", "department"];
+  const values = {};
+  for (const field of fields) {
+    if (typeof req.body?.[field] !== "string") {
+      return res.status(400).json({ success: false, message: `Invalid ${field}` });
+    }
+    values[field] = req.body[field].trim();
+  }
+
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [users] = await connection.execute(
+      "SELECT firstname, lastname, department FROM user WHERE user_id = ? FOR UPDATE",
+      [userId]
     );
 
-    if (result.affectedRows === 0) return res.status(404).json({ message: "User not found" });
-    res.json({ message: "User updated successfully" });
+    if (users.length === 0) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+
+    const before = users[0];
+    await connection.execute(
+      "UPDATE user SET firstname = ?, lastname = ?, department = ? WHERE user_id = ?",
+      [values.firstname, values.lastname, values.department, userId]
+    );
+    await writeAdminAudit(connection, req.user.id, userId, "profile_updated", before, values);
+    await connection.commit();
+    transactionStarted = false;
+    return res.json({ success: true, message: "User profile updated successfully", user: values });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Internal Server Error" });
+    if (transactionStarted) await connection.rollback();
+    console.error("Admin profile update failed:", err);
+    if (err.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({
+        success: false,
+        message: "Admin audit is not configured. Apply the email-change and audit migration.",
+      });
+    }
+    return res.status(500).json({ success: false, message: "Failed to update user profile" });
+  } finally {
+    connection.release();
+  }
+};
+
+export const updateUserAccess = async (req, res) => {
+  if (req.user?.role_id !== 3) {
+    return res.status(403).json({ success: false, message: "Admins only" });
+  }
+
+  const targetUserId = Number(req.params.id);
+  const rawRoleId = req.body?.role_id;
+  const roleId = rawRoleId === null || rawRoleId === "" ? null : Number(rawRoleId);
+  const status = typeof req.body?.status === "string" ? req.body.status.trim().toLowerCase() : "";
+  if (!Number.isSafeInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ success: false, message: "Invalid user ID" });
+  }
+  if (![1, 2, 3].includes(roleId) && !(roleId === null && status === "pending")) {
+    return res.status(400).json({ success: false, message: "Invalid user role" });
+  }
+  if (!["active", "inactive", "banned", "pending", "rejected"].includes(status)) {
+    return res.status(400).json({ success: false, message: "Invalid account status" });
+  }
+  if (String(targetUserId) === String(req.user.id)) {
+    return res.status(400).json({ success: false, message: "You cannot change your own role or status" });
+  }
+
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [users] = await connection.execute(
+      "SELECT role_id, status FROM user WHERE user_id = ? FOR UPDATE",
+      [targetUserId]
+    );
+    if (users.length === 0) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+
+    const before = { role_id: users[0].role_id, status: users[0].status };
+    const after = { role_id: roleId, status };
+    await connection.execute(
+      "UPDATE user SET role_id = ?, status = ? WHERE user_id = ?",
+      [roleId, status, targetUserId]
+    );
+    await writeAdminAudit(connection, req.user.id, targetUserId, "access_updated", before, after);
+    await connection.commit();
+    transactionStarted = false;
+    return res.json({ success: true, message: "User access updated successfully", user: after });
+  } catch (err) {
+    if (transactionStarted) await connection.rollback();
+    console.error("Admin access update failed:", err);
+    if (err.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({
+        success: false,
+        message: "Admin audit is not configured. Apply the email-change and audit migration.",
+      });
+    }
+    return res.status(500).json({ success: false, message: "Failed to update user access" });
+  } finally {
+    connection.release();
   }
 };
 
@@ -270,18 +358,4 @@ export const countActiveUsers = async (req, res) => {
     res.status(500).json({ msg: "Server error" });
   }
 };
-
-export const approveOrganizer = async (req, res) => {
-  const { id } = req.params;
-
-  await db.query(`
-    UPDATE user
-    SET role_id = 2, status = 'active'
-    WHERE user_id = ?
-  `, [id]);
-
-  res.json({ msg: "Organizer approved successfully!" });
-};
-
-
 

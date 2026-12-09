@@ -1,28 +1,52 @@
 import db from "../database/database.js";
 import { sendEmail } from "../utils/mailer.js";
 
+const writeAdminAudit = async (connection, actorId, targetId, action, before, after) => {
+  await connection.execute(
+    `INSERT INTO user_admin_audit_log
+      (actor_user_id, target_user_id, action, before_data, after_data)
+     VALUES (?, ?, ?, ?, ?)`,
+    [actorId, targetId, action, JSON.stringify(before), JSON.stringify(after)]
+  );
+};
+
 export const approveOrganizer = async (req, res) => {
-  const { user_id } = req.body;
+  const userId = Number(req.body?.user_id);
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    return res.status(400).json({ msg: "A valid user ID is required" });
+  }
 
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+  let user;
   try {
-    // Get pending user
-    const [results] = await db.query(
-      "SELECT firstname, email FROM user WHERE user_id = ? AND status = 'Pending'",
-      [user_id]
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [results] = await connection.execute(
+      "SELECT firstname, email, role_id, status FROM user WHERE user_id = ? AND LOWER(status) = 'pending' FOR UPDATE",
+      [userId]
     );
-
-    if (results.length === 0)
+    if (results.length === 0) {
+      await connection.rollback();
+      transactionStarted = false;
       return res.status(404).json({ msg: "Pending user not found" });
+    }
 
-    const user = results[0];
-
-    // Update status and role
-    await db.query(
-      `UPDATE user
-       SET status = 'Active', role_id = 2
-       WHERE user_id = ?`,
-      [user_id]
+    user = results[0];
+    await connection.execute(
+      "UPDATE user SET status = 'active', role_id = 2 WHERE user_id = ?",
+      [userId]
     );
+    await writeAdminAudit(
+      connection,
+      req.user.id,
+      userId,
+      "organizer_approved",
+      { role_id: user.role_id, status: user.status },
+      { role_id: 2, status: "active" }
+    );
+    await connection.commit();
+    transactionStarted = false;
 
     // Send approval email
     try {
@@ -45,8 +69,14 @@ export const approveOrganizer = async (req, res) => {
 
     return res.json({ msg: "User approved and notified successfully." });
   } catch (err) {
+    if (transactionStarted) await connection.rollback();
     console.error("Admin approval error:", err);
+    if (err.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({ msg: "Admin audit is not configured. Apply the email-change and audit migration." });
+    }
     return res.status(500).json({ msg: "Server error" });
+  } finally {
+    connection.release();
   }
 };
 
@@ -57,27 +87,43 @@ export const rejectOrganizer = async (req, res) => {
     return res.status(400).json({ msg: "User ID is required" });
   }
 
+  const targetUserId = Number(user_id);
+  if (!Number.isSafeInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ msg: "A valid user ID is required" });
+  }
+
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+  let user;
   try {
-    const [results] = await db.query(
-      "SELECT firstname, email FROM user WHERE user_id = ? AND status = 'Pending' AND role_id IS NULL",
-      [user_id]
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [results] = await connection.execute(
+      "SELECT firstname, email, role_id, status FROM user WHERE user_id = ? AND LOWER(status) = 'pending' AND role_id IS NULL FOR UPDATE",
+      [targetUserId]
     );
 
     if (results.length === 0) {
+      await connection.rollback();
+      transactionStarted = false;
       return res.status(404).json({ msg: "Pending organizer request not found" });
     }
 
-    const user = results[0];
-    const [updateResult] = await db.query(
-      `UPDATE user
-       SET status = 'Rejected'
-       WHERE user_id = ? AND status = 'Pending' AND role_id IS NULL`,
-      [user_id]
+    user = results[0];
+    await connection.execute(
+      "UPDATE user SET status = 'rejected' WHERE user_id = ? AND LOWER(status) = 'pending' AND role_id IS NULL",
+      [targetUserId]
     );
-
-    if (updateResult.affectedRows === 0) {
-      return res.status(409).json({ msg: "Organizer request is no longer pending" });
-    }
+    await writeAdminAudit(
+      connection,
+      req.user.id,
+      targetUserId,
+      "organizer_rejected",
+      { role_id: user.role_id, status: user.status },
+      { role_id: user.role_id, status: "rejected" }
+    );
+    await connection.commit();
+    transactionStarted = false;
 
     let emailSent = false;
     try {
@@ -104,7 +150,13 @@ export const rejectOrganizer = async (req, res) => {
       emailSent,
     });
   } catch (err) {
+    if (transactionStarted) await connection.rollback();
     console.error("Admin organizer rejection error:", err);
+    if (err.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({ msg: "Admin audit is not configured. Apply the email-change and audit migration." });
+    }
     return res.status(500).json({ msg: "Server error" });
+  } finally {
+    connection.release();
   }
 };
