@@ -4,6 +4,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { deactivateInactiveAccounts } from "../service/inactiveAccountService.js";
+import { archiveAccountForDeletion } from "../service/archivedAccountService.js";
 
 // Ensure upload directory exists
 const uploadDir = "uploads/profiles";
@@ -215,20 +216,26 @@ export const getAllUsers = async (req, res) => {
 export const deleteUser = async (req, res) => {
   try {
     const { id } = req.params;
-    const [result] = await db.query(
-      "DELETE FROM user WHERE user_id = ? AND LOWER(status) IN ('inactive', 'banned')",
-      [id]
-    );
+    const { result } = await archiveAccountForDeletion(id);
 
-    if (result.affectedRows === 0) {
-      const [users] = await db.query("SELECT status FROM user WHERE user_id = ?", [id]);
-      if (users.length === 0) return res.status(404).json({ error: "User not found" });
+    if (result === "not-found") {
+      return res.status(404).json({ error: "User not found" });
+    }
+    if (result === "ineligible") {
       return res.status(403).json({ error: "Only inactive or banned accounts can be deleted" });
     }
 
-    res.json({ success: true, message: "User deleted successfully" });
+    res.json({
+      success: true,
+      message: "Account moved to the deleted-account archive and will be permanently deleted after 7 days.",
+    });
   } catch (err) {
     console.error(err);
+    if (err.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({
+        error: "Account archive is not configured. Apply Backend/migrations/create_archived_account_table.sql and retry.",
+      });
+    }
     res.status(500).json({ error: "Failed to delete user", details: err.message });
   }
 };

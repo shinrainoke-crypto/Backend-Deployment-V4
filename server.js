@@ -12,6 +12,7 @@ import { Server as SocketIOServer } from "socket.io"; // <-- add this
 import db from "./database/database.js";
 import { deactivateInactiveAccounts } from "./service/inactiveAccountService.js";
 import { updateArchivedStatus } from "./service/archiveService.js";
+import { purgeExpiredArchivedAccounts } from "./service/archivedAccountService.js";
 
 // --- Routes ---
 import authRoutes from "./routes/auth.js";
@@ -168,8 +169,21 @@ server.listen(PORT, () => {
         }
     };
 
+    const runArchivedAccountCleanup = async () => {
+        try {
+            const deletedCount = await purgeExpiredArchivedAccounts();
+            if (deletedCount > 0) {
+                console.log(`Permanently deleted ${deletedCount} expired archived account(s).`);
+            }
+        } catch (err) {
+            console.error("Failed to purge expired archived accounts:", err);
+        }
+    };
+
     runInactiveAccountCheck();
     setInterval(runInactiveAccountCheck, 5 * 60 * 1000);
     runArchiveStatusUpdate();
     setInterval(runArchiveStatusUpdate, 15 * 60 * 1000);
+    runArchivedAccountCleanup();
+    setInterval(runArchivedAccountCleanup, 5 * 60 * 1000);
 });
