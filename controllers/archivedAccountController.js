@@ -6,7 +6,7 @@ import {
 
 export const listArchivedAccounts = async (req, res) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const page = Math.min(1000000, Math.max(1, parseInt(req.query.page, 10) || 1));
     const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize, 10) || 10));
     const offset = (page - 1) * pageSize;
 
@@ -17,8 +17,7 @@ export const listArchivedAccounts = async (req, res) => {
         DATE_FORMAT(DATE_ADD(archived_at, INTERVAL 7 DAY), '%b %d, %Y %h:%i %p') AS expires_at
        FROM archived_account
        ORDER BY archived_at DESC
-       LIMIT ? OFFSET ?`,
-      [pageSize, offset]
+       LIMIT ${pageSize} OFFSET ${offset}`
     );
     const [[{ totalItems }]] = await db.execute(
       "SELECT COUNT(*) AS totalItems FROM archived_account"

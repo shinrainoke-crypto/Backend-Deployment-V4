@@ -7,8 +7,8 @@ export const archiveController = async (req, res) => {
     await updateArchivedStatus();
 
     const type = req.query.type === 'Event' || req.query.type === 'Announcement' ? req.query.type : 'all';
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.max(1, parseInt(req.query.pageSize, 10) || 10);
+    const page = Math.min(1000000, Math.max(1, parseInt(req.query.page, 10) || 1));
+    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize, 10) || 10));
     const offset = (page - 1) * pageSize;
 
     let items = [];
@@ -28,8 +28,8 @@ export const archiveController = async (req, res) => {
         FROM ${table}
         WHERE status = 'archived'
         ORDER BY ${dateField} DESC
-        LIMIT ? OFFSET ?
-      `, [pageSize, offset]);
+        LIMIT ${pageSize} OFFSET ${offset}
+      `);
 
       const [[{ total_count }]] = await db.execute(`
         SELECT COUNT(*) AS total_count FROM ${table} WHERE status = 'archived'
@@ -145,8 +145,8 @@ export const archiveControllerByUser = async (req, res) => {
     await updateArchivedStatus();
 
     const type = req.query.type === 'Event' || req.query.type === 'Announcement' ? req.query.type : 'all';
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.max(1, parseInt(req.query.pageSize, 10) || 10);
+    const page = Math.min(1000000, Math.max(1, parseInt(req.query.page, 10) || 1));
+    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize, 10) || 10));
     const offset = (page - 1) * pageSize;
 
     let items = [];
@@ -166,8 +166,8 @@ export const archiveControllerByUser = async (req, res) => {
         FROM ${table}
         WHERE status = 'archived' AND user_id = ?
         ORDER BY ${dateField} DESC
-        LIMIT ? OFFSET ?
-      `, [user_id, pageSize, offset]);
+        LIMIT ${pageSize} OFFSET ${offset}
+      `, [user_id]);
 
       const [[{ total_count }]] = await db.execute(`
         SELECT COUNT(*) AS total_count FROM ${table} WHERE status = 'archived' AND user_id = ?
