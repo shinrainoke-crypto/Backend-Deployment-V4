@@ -27,7 +27,7 @@ export const archiveAccountForDeletion = async (userId) => {
     }
 
     const displayName = [user.firstname, user.lastname].filter(Boolean).join(" ") || "Unnamed User";
-    await connection.execute(
+    const [archived] = await connection.execute(
       `INSERT INTO archived_account
         (user_id, display_name, email, status, account_data, archived_at)
        VALUES (?, ?, ?, ?, ?, NOW())`,
@@ -45,7 +45,7 @@ export const archiveAccountForDeletion = async (userId) => {
 
     await connection.commit();
     transactionStarted = false;
-    return { result: "archived" };
+    return { result: "archived", archiveId: archived.insertId };
   } catch (error) {
     if (transactionStarted) {
       await connection.rollback();

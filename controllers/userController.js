@@ -192,7 +192,7 @@ export const getAllUsers = async (req, res) => {
 export const deleteUser = async (req, res) => {
   try {
     const { id } = req.params;
-    const { result } = await archiveAccountForDeletion(id);
+    const { result, archiveId } = await archiveAccountForDeletion(id);
 
     if (result === "not-found") {
       return res.status(404).json({ error: "User not found" });
@@ -204,6 +204,7 @@ export const deleteUser = async (req, res) => {
     res.json({
       success: true,
       message: "Account moved to the deleted-account archive and will be permanently deleted after 7 days.",
+      archiveId,
     });
   } catch (err) {
     console.error(err);
